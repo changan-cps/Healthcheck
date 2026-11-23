@@ -101,6 +101,19 @@
   // ---------- login ----------
   App.views.login = function (msg) {
     document.title = 'เข้าสู่ระบบ — CPS AI Audit';
+    if (App.sso === undefined) {          // ask the server once whether the local login form is allowed
+      App.$('#app').innerHTML = App.loading('กำลังเปิดระบบ…');
+      App.rawCall('apiSsoInfo', []).then(function (r) { App.sso = r.ok && r.data.sso_only ? r.data : null; App.views.login(msg); },
+        function () { App.sso = null; App.views.login(msg); });
+      return;
+    }
+    if (App.sso) {                        // portal-only: no form, just the way back to the CPS Digital Platform
+      App.$('#app').innerHTML = '<div class="login"><div class="login-panel"><div class="stack" style="text-align:center"><h1 class="login-h">CPS AI Audit</h1>' +
+        '<p>เข้าใช้งานผ่าน CPS Digital Platform เท่านั้น<br>请通过 CPS Digital Platform 进入</p>' + (msg ? '<p class="notice notice-warn" role="alert">' + esc(msg) + '</p>' : '') +
+        '<a class="btn btn-primary btn-block" target="_top" href="' + esc(App.sso.launcher) + '">เข้าสู่ระบบอีกครั้ง · Sign in again</a>' +
+        '<a class="btn btn-block" target="_top" href="' + esc(App.sso.portal) + '">CPS Digital Platform</a></div></div></div>';
+      return;
+    }
     App.$('#app').innerHTML =
       '<div class="login"><div class="login-panel"><div class="login-brand"><span class="brand-mark" aria-hidden="true">' + App.icon('audit') + '</span><div><strong>CPS AI Audit</strong><small>ระบบตรวจประเมิน CPS Health Check / KUP</small></div></div>' +
       '<form id="login-form" class="stack" novalidate><h1 class="login-h">เข้าสู่ระบบ</h1>' + (msg ? '<p class="notice notice-warn" role="alert">' + esc(msg) + '</p>' : '') +

@@ -13,12 +13,23 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="CPS Audit">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<!-- CPS SSO: only people signed in to the CPS Digital Platform (with access to this app) get past this page -->
+<script src="/cps-portal/sso-gate.js" data-app="cps-health-check" data-ticket></script>
 <script>
   // Web app URL (Apps Script deployment). Change here if the deployment is replaced.
   var APP_URL = 'https://script.google.com/macros/s/AKfycby59CkvDDAcfDGdD9jvs-xHlap_QWbMY5aA3NXMd0ObXNHxJ3lPePudp_uLeLHbgGn5/exec';
   var standalone = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
   // Opened from the home-screen icon → go straight to the app
-  if (/[?&]launch=1/.test(location.search) || standalone) location.replace(APP_URL);
+  // Open the app with a fresh sign-in ticket from the portal (no ticket when SSO is not switched on yet).
+  function openApp() {
+    var go = function (t) { location.href = t ? APP_URL + '?sso=' + encodeURIComponent(t) : APP_URL; };
+    var s = window.CPS_SSO;
+    if (!s) { document.addEventListener('cps-sso', openApp, { once: true }); return; }
+    if (s.ticket && Date.now() - s.at < 60000) { var t = s.ticket; s.ticket = null; go(t); }
+    else s.renew().then(go);
+  }
+  // Opened from the home-screen icon → go straight to the app
+  if (/[?&]launch=1/.test(location.search) || standalone) openApp();
 </script>
 <style>
   :root{--navy:#0B2A5B;--blue:#1F5FBF;--ink:#1B2537;--muted:#5A667A;--bg:#F3F5F9;--card:#fff;--line:#D5DCE6}
@@ -82,6 +93,7 @@
 </main>
 <script>
   document.getElementById('open').href = APP_URL;
+  document.getElementById('open').onclick = function (e) { e.preventDefault(); openApp(); };
   var ua = navigator.userAgent;
   var os = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && 'ontouchend' in document) ? 'ios' : /Android/.test(ua) ? 'android' : 'desktop';
   document.getElementById(os).classList.add('show');

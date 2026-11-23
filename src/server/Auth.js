@@ -28,6 +28,7 @@ function publicUser_(u) {
 /** Login: returns {token, user}. Generic error message to avoid user enumeration. */
 function apiLogin(username, password, userAgent) {
   try {
+    if (ssoOnly_()) throw appError_('SSO_ONLY', 'เข้าใช้งานผ่าน CPS Digital Platform เท่านั้น');
     var uname = String(username || '').trim().toLowerCase();
     var u = Db.findOne('users', function (x) { return String(x.username).toLowerCase() === uname; });
     var generic = appError_('AUTH', 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
@@ -165,4 +166,73 @@ function trimForLog_(o) {
   ['password_hash', 'password_salt', 'token_hash'].forEach(function (k) { delete c[k]; });
   var s = JSON.stringify(c);
   return s.length > 20000 ? { truncated: true, excerpt: s.slice(0, 20000) } : c;
+}
+
+// =====================================================================================
+// CPS SSO — sign-in from the CPS Digital Platform portal (https://changan-cps.github.io/cps-portal/)
+// The portal's SSO service issues a 2-minute ticket signed with a shared secret:
+//   base64url(JSON {t:'k', u, n, app, role, exp, jti}) + "." + base64url(HMAC-SHA256(part1, SSO_SECRET))
+// Script property SSO_SECRET        = the secret printed by showSecret() in the CPS SSO script.
+// Script property ALLOW_LOCAL_LOGIN = 'true' re-enables the username + password form (emergency only).
+// Who may enter, and with which role, is decided in the portal: the role in the ticket is applied here.
+// =====================================================================================
+var SSO_APP_ID = 'cps-health-check';
+var SSO_PORTAL_URL = 'https://changan-cps.github.io/cps-portal/';
+var SSO_LAUNCHER_URL = 'https://changan-cps.github.io/Healthcheck/';
+
+function ssoSecret_() { return String(PropertiesService.getScriptProperties().getProperty('SSO_SECRET') || '').trim(); }
+function ssoOnly_() { return !!ssoSecret_() && PropertiesService.getScriptProperties().getProperty('ALLOW_LOCAL_LOGIN') !== 'true'; }
+function b64url_(bytes) { return Utilities.base64Encode(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+
+function ssoVerify_(ticket) {
+  var secret = ssoSecret_();
+  if (!secret) throw appError_('SSO_OFF', 'ระบบนี้ยังไม่ได้เชื่อมกับ CPS Digital Platform');
+  var bad = appError_('SSO_BAD', 'บัตรผ่านไม่ถูกต้องหรือหมดอายุ กรุณาเปิดจาก CPS Digital Platform อีกครั้ง');
+  var m = /^([\w-]+)\.([\w-]+)$/.exec(String(ticket || ''));
+  if (!m || b64url_(Utilities.computeHmacSha256Signature(m[1], secret)) !== m[2]) throw bad;
+  var t;
+  try {
+    var b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+    t = JSON.parse(Utilities.newBlob(Utilities.base64Decode(b64 + '==='.slice((b64.length + 3) % 4))).getDataAsString());
+  } catch (e) { throw bad; }
+  if (!t || t.t !== 'k' || t.app !== SSO_APP_ID || !(t.exp > Date.now()) || !t.u || !t.jti) throw bad;
+  var cache = CacheService.getScriptCache();
+  if (cache.get('jti_' + t.jti)) throw bad;                       // each ticket works once
+  cache.put('jti_' + t.jti, '1', 600);
+  return t;
+}
+
+/** Tells the client whether the local login form is closed (portal-only mode). */
+function apiSsoInfo() {
+  try { return ok_({ sso_only: ssoOnly_(), portal: SSO_PORTAL_URL, launcher: SSO_LAUNCHER_URL }); } catch (e) { return fail_(e); }
+}
+
+/** Trade a portal ticket for a session: returns {token, user}. Creates / updates the user from the ticket. */
+function apiSsoLogin(ticket, userAgent) {
+  try {
+    Db.reset();
+    var t = ssoVerify_(ticket);
+    var uname = String(t.u).trim().toLowerCase();
+    var role = String(t.role || '').toUpperCase();
+    if (!Permissions.ROLES[role]) role = 'VIEWER';
+    var name = String(t.n || uname).slice(0, 80);
+    var u = Db.findOne('users', function (x) { return String(x.username).toLowerCase() === uname; });
+    if (!u) {
+      // no usable password: this account can only come in through the portal
+      u = Db.insert('users', { username: uname, display_name: name, email: '', role: role, scope_workshop_ids: ['*'], active: true,
+        password_salt: uuid_(), password_hash: 'sso:' + uuid_(), must_change_password: false, failed_logins: 0 });
+      logAction_(u.id, 'CREATE_USER', 'users', u.id, null, publicUser_(u), 'CPS SSO');
+    } else if (u.role !== role || u.display_name !== name || !u.active || u.must_change_password) {
+      var before = publicUser_(u);
+      u = Db.update('users', u.id, { role: role, display_name: name, active: true, must_change_password: false });
+      logAction_(u.id, 'UPDATE_USER', 'users', u.id, before, publicUser_(u), 'CPS SSO');
+    }
+    var token = uuid_() + uuid_();
+    Db.insert('sessions', { token_hash: sha256Hex_(token), user_id: u.id, expires_at: new Date(Date.now() + LIMITS.SESSION_HOURS * 3600000).toISOString(),
+      last_seen_at: nowIso_(), user_agent: String(userAgent || '').slice(0, 200) });
+    Db.update('users', u.id, { failed_logins: 0, locked_until: null, last_login_at: nowIso_() });
+    logAction_(u.id, 'LOGIN', 'users', u.id, null, null, 'CPS SSO');
+    CacheService.getScriptCache().put('sess_' + sha256Hex_(token), u.id, 1800);
+    return ok_({ token: token, user: publicUser_(Db.get('users', u.id)) });
+  } catch (e) { return fail_(e); }
 }

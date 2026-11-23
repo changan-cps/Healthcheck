@@ -291,12 +291,30 @@
   };
   App.wsName = function (id) { var w = (App.state.md.workshops || []).filter(function (x) { return x.id === id; })[0]; return w ? w.code + ' ' + w.name_th : '–'; };
 
+  // Opened from the CPS Digital Platform with ?sso=<ticket>: trade the ticket for a session, then boot as usual.
   App.boot = function () {
+    var done = function (ticket) {
+      if (!ticket) { bootSession(); return; }
+      App.$('#app').innerHTML = App.loading('กำลังเข้าสู่ระบบ…');
+      rawCall('apiSsoLogin', [ticket, navigator.userAgent]).then(function (res) {
+        try { google.script.history.replace(null, {}, location.hash.replace(/^#/, '')); } catch (e) { /* cosmetic only */ }
+        if (res.ok) {
+          App.state.token = res.data.token;
+          App.store.set('cps_session', { token: res.data.token, exp: Date.now() + 11 * 3600000 });
+        }
+        var s = App.store.get('cps_session');
+        if (res.ok || (s && s.token && s.exp > Date.now())) bootSession();     // stale ticket (page refresh) but still signed in
+        else App.views.login(res.error && res.error.message);
+      }, function () { bootSession(); });
+    };
+    try { google.script.url.getLocation(function (loc) { done(loc && loc.parameter && loc.parameter.sso || ''); }); } catch (e) { done(''); }
+  };
+  function bootSession() {
     var s = App.store.get('cps_session');
     if (s && s.token && s.exp > Date.now()) {
       App.state.token = s.token;
       App.$('#app').innerHTML = App.loading('กำลังเข้าสู่ระบบ…');
       App.loadMaster().then(function () { App.render(); App.Queue.flush(); }, function (e) { if (e.code !== 'AUTH') { App.$('#app').innerHTML = App.errorBox(e, 'App.boot()'); } });
     } else App.views.login();
-  };
+  }
 })();
