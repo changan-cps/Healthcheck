@@ -24,6 +24,8 @@
       W.sel = (inScope.filter(function (i) { return i.id === want; })[0] || inScope[0] || d.items[0] || {}).id;
       W.step = App.store.get('cps_ws_step', 'std');
       layout();
+      if (window.innerWidth < 768) { var pk = App.$('.ws-picker'); if (pk) setTimeout(function () { window.scrollTo(0, pk.offsetTop - 8); }, 0); }
+      if (window.innerWidth < 768 && d.permissions.edit && d.audit.status !== 'CONFIRMED' && App.store.get('cps_snap_mode', true)) App.QC.snap();
       App.beforeLeave = function () { flushAll(); return true; };
     }, function (e) { App.$('#main').innerHTML = App.errorBox(e, 'App.render()'); });
   }
@@ -59,14 +61,14 @@
       '<section class="ws-pane ws-score" data-pane="score" id="p-score" aria-label="คะแนนและการยืนยัน"></section></div>' +
       '<div class="actionbar" id="ws-bar"><span class="save-state" id="save-state" role="status" aria-live="polite"></span>' +
       '<button class="btn btn-ghost" id="bar-prev">' + App.icon('chevl') + '<span>ก่อนหน้า</span></button>' +
-      (W.data.permissions.edit ? '<button class="btn btn-ghost" id="bar-quick">' + App.icon('camera') + '<span>จดเร็ว</span></button>' : '') +
+      (W.data.permissions.edit ? '<button class="btn btn-ghost" id="bar-quick">' + App.icon('camera') + '<span>ถ่ายรูป</span></button>' : '') +
       '<button class="btn btn-ghost" id="bar-save">บันทึกร่าง</button><button class="btn btn-primary" id="bar-next"><span>ข้อถัดไป</span>' + App.icon('chevr') + '</button></div></div>';
     document.body.classList.add('has-actionbar');
     App.$$('[data-step-btn]').forEach(function (b) { b.onclick = function () { setStep(b.getAttribute('data-step-btn')); }; });
     App.$('#bar-prev').onclick = function () { move(-1); };
     App.$('#bar-next').onclick = function () { move(1); };
     App.$('#bar-save').onclick = function () { saveNow(W.sel); };
-    var bq = App.$('#bar-quick'); if (bq) bq.onclick = App.QC.capture;
+    var bq = App.$('#bar-quick'); if (bq) bq.onclick = function () { App.QC.snap(); };
     App.$('#ws-pick').onclick = function () { var l = App.$('#ws-list'); var on = !l.classList.contains('open'); l.classList.toggle('open', on); this.setAttribute('aria-expanded', String(on)); if (on) { var a2 = App.$('.crit-link.on', l); if (a2) a2.focus(); } };
     renderHead(); renderRoute(); App.QC.renderTray(); renderList(); renderPanes(); setStep(W.step);
     renderSave();
@@ -88,6 +90,8 @@
     if (W.filter === 'prev') { var pc = App.QC.prevByCode(); list = list.filter(function (i) { return pc[W.crit[i.criterion_id].code]; }); }
     return list;
   }
+
+  function hasNext() { var l = visibleItems(), i = l.map(function (x) { return x.id; }).indexOf(W.sel); return i >= 0 && i < l.length - 1; }
 
   function move(dir) {
     var list = visibleItems();
@@ -273,6 +277,7 @@
     wireGoto(el);
   }
 
+  function aiOn() { return !!(App.state.md && App.state.md.ai && App.state.md.ai.connected); }
   function wireGoto(el) { App.$$('[data-goto]', el).forEach(function (b) { b.onclick = function () { setStep(b.getAttribute('data-goto')); window.scrollTo(0, App.$('.ws-steps').offsetTop - 8); }; }); }
 
   // ---------- evidence pane ----------
@@ -299,7 +304,8 @@
     h += '<ul class="ev-list" id="ev-list">' + (evs.length ? evs.map(evRow).join('') : '<li class="ev-empty">' + App.empty('ยังไม่มีหลักฐานในข้อนี้', canEd ? 'ถ่ายภาพ บันทึกเสียง แนบเอกสาร หรือพิมพ์บันทึกหน้างาน' : '') + '</li>') + '</ul>';
     if (canEd) h += '<button class="btn btn-ghost" id="ev-link">' + App.icon('link') + 'ใช้หลักฐานที่มีอยู่ในรอบนี้</button>';
     h += '<label class="field notes"><span>บันทึกผู้ตรวจ (บันทึกอัตโนมัติ)</span><textarea id="f-notes" rows="4" ' + (canEd ? '' : 'readonly') + ' placeholder="สิ่งที่เห็น คำตอบสัมภาษณ์ หมายเหตุ">' + esc(v.auditor_notes || '') + '</textarea></label>';
-    h += '<button class="btn btn-primary btn-block only-mobile" data-goto="ai">ไปที่ผล AI' + App.icon('chevr') + '</button>';
+    h += aiOn() ? '<button class="btn btn-primary btn-block only-mobile" data-goto="ai">ไปที่ผล AI' + App.icon('chevr') + '</button>'
+      : '<button class="btn btn-primary btn-block only-mobile" data-goto="score">ให้คะแนน' + App.icon('chevr') + '</button>';
     el.innerHTML = h;
     wireGoto(el);
     var notes = App.$('#f-notes');
@@ -497,17 +503,22 @@
       req.mime_type = b.type || o.mime_type; req.file_name = (o.file_name || 'file').replace(/\.(heic|heif|png|webp)$/i, b.type === 'image/jpeg' && b !== o.blob ? '.jpg' : '$&');
       return toB64(b).then(function (s) { req.base64 = s; });
     }) : Promise.resolve();
-    prep.then(function () {
+    // resolves to { evidence } when saved on the server, { queued } when kept on this device, { error } on failure
+    return prep.then(function () {
       entry.state = 'กำลังอัปโหลด…'; renderUploads();
       return App.api('apiUploadEvidence', req);
     }).then(function (r) {
       onUploaded(r, req); uploads = uploads.filter(function (u) { return u !== entry; }); renderUploads();
-      App.toast(r.notice || 'บันทึกหลักฐานแล้ว', r.notice ? 'warn' : 'ok');
+      if (!o.silent || r.notice) App.toast(r.notice || 'บันทึกหลักฐานแล้ว', r.notice ? 'warn' : 'ok');
+      return { evidence: r.evidence };
     }).catch(function (e) {
       if (e && e.network) {
         entry.state = 'ยังไม่ได้ส่ง — เก็บไว้ในเครื่องนี้ จะส่งอัตโนมัติเมื่อออนไลน์'; entry.queued = true; renderUploads();
         App.Queue.add({ key: 'up:' + ref, fn: 'apiUploadEvidence', args: [req], onDone: 'uploaded', label: entry.name });
-      } else { entry.state = 'ไม่สำเร็จ: ' + App.errorText(e); entry.failed = true; renderUploads(); }
+        return { queued: true };
+      }
+      entry.state = 'ไม่สำเร็จ: ' + App.errorText(e); entry.failed = true; renderUploads();
+      return { error: App.errorText(e) };
     });
   }
   function onUploaded(r, req) {
@@ -519,7 +530,7 @@
     if (!req.item_ids || !req.item_ids.length) App.QC.renderTray();
     if (req.flag_issue && req.item_ids && req.item_ids.length) req.item_ids.forEach(function (iid) { App.WSaddDraftIssue(iid, r.evidence, null); });
   }
-  App.WSupload = function (o) { upload(o); };
+  App.WSupload = function (o) { return upload(o); };
   /** Draft issue from a quick-capture photo/note. The auditor still reviews and confirms the item. */
   App.WSaddDraftIssue = function (itemId, ev, sug) {
     var it = item(itemId); if (!it) return;
@@ -670,7 +681,7 @@
       '<label class="field span-2"><span>เหตุผล (จำเป็น — บันทึกค่าเดิม ค่าใหม่ และผู้แก้)</span><textarea id="f-ovr" rows="2"' + dis + '>' + esc(v.override_reason || '') + '</textarea></label></div></details>';
     if (it.exemption_status) h += '<p class="notice ' + (it.exemption_status === 'APPROVED' ? 'notice-info' : it.exemption_status === 'REJECTED' ? 'notice-bad' : 'notice-warn') + '">ขอยกเว้น: ' + esc({ REQUESTED: 'รออนุมัติ', APPROVED: 'อนุมัติแล้ว', REJECTED: 'ไม่อนุมัติ' }[it.exemption_status]) + ' — ' + esc(it.exemption_reason) +
       (it.exemption_status === 'REQUESTED' && W.data.permissions.approve_exemption ? ' <button class="btn btn-sm btn-primary" data-ex="1">อนุมัติ</button> <button class="btn btn-sm btn-ghost" data-ex="0">ไม่อนุมัติ</button>' : '') + '</p>';
-    if (canEd) h += '<div class="score-actions"><button class="btn btn-primary" id="mark-rev">' + App.icon('check') + 'ยืนยันผลข้อนี้</button>' + (it.reviewed_at ? '<span class="hint">ยืนยันล่าสุด ' + App.fmtDate(it.reviewed_at, true) + '</span>' : '') +
+    if (canEd) h += '<div class="score-actions"><button class="btn btn-primary" id="mark-rev">' + App.icon('check') + (hasNext() ? 'ยืนยันและไปข้อถัดไป' : 'ยืนยันผลข้อนี้') + '</button>' + (it.reviewed_at ? '<span class="hint">ยืนยันล่าสุด ' + App.fmtDate(it.reviewed_at, true) + '</span>' : '') +
       (!it.exemption_status || it.exemption_status === 'REJECTED' ? '<button class="link-btn" id="ask-ex">ขอยกเว้นข้อนี้</button>' : '') + '</div>';
     el.innerHTML = h;
     wireScore(it, el);
@@ -727,7 +738,11 @@
       if (!v.result) { App.toast('เลือกผลการตรวจก่อนยืนยัน', 'error'); return; }
       if (v.override_score != null && !(v.override_reason || '').trim()) { App.toast('แก้คะแนนต้องระบุเหตุผล', 'error'); ovr.focus(); return; }
       setDraft(it.id, { mark_reviewed: true });
-      saveNow(it.id).then(function (ok) { if (ok) { App.toast('ยืนยันผลข้อ ' + c.code + ' แล้ว', 'ok'); } });
+      saveNow(it.id).then(function (ok) {
+        if (!ok) return;
+        App.toast('ยืนยันผลข้อ ' + c.code + ' แล้ว', 'ok');
+        if (hasNext()) move(1);
+      });
     };
     var ex = App.$('#ask-ex', el);
     if (ex) ex.onclick = function () {
