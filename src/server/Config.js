@@ -33,13 +33,15 @@ function props_() { return PropertiesService.getScriptProperties(); }
 function getProp_(k, dflt) { var v = props_().getProperty(k); return v == null || v === '' ? (dflt === undefined ? null : dflt) : v; }
 function setProp_(k, v) { props_().setProperty(k, String(v)); }
 
+var AI_DEFAULT_MODELS = { gemini: 'gemini-2.5-flash', openai: 'gpt-4o-mini', claude: 'claude-opus-5-5' };
+
 /** AI configuration visible to the UI (never returns the key itself). */
 function aiConfig_() {
   var provider = getProp_('AI_PROVIDER', 'gemini');
-  var keyName = provider === 'openai' ? 'OPENAI_API_KEY' : 'GEMINI_API_KEY';
+  var keyName = { openai: 'OPENAI_API_KEY', claude: 'ANTHROPIC_API_KEY' }[provider] || 'GEMINI_API_KEY';
   return {
     provider: provider,
-    model: getProp_('AI_MODEL', provider === 'openai' ? 'gpt-4o-mini' : 'gemini-2.5-flash'),
+    model: getProp_('AI_MODEL', AI_DEFAULT_MODELS[provider] || AI_DEFAULT_MODELS.gemini),
     connected: !!getProp_(keyName),
     key_property: keyName,
     free_tier_notice: provider === 'gemini' && getProp_('GEMINI_TIER', 'free') === 'free'
