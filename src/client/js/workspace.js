@@ -24,6 +24,7 @@
       W.sel = (inScope.filter(function (i) { return i.id === want; })[0] || inScope[0] || d.items[0] || {}).id;
       W.step = App.store.get('cps_ws_step', 'std');
       layout();
+      if (window.innerWidth < 768) { var pk = App.$('.ws-picker'); if (pk) setTimeout(function () { window.scrollTo(0, pk.offsetTop - 8); }, 0); }
       App.beforeLeave = function () { flushAll(); return true; };
     }, function (e) { App.$('#main').innerHTML = App.errorBox(e, 'App.render()'); });
   }
@@ -88,6 +89,8 @@
     if (W.filter === 'prev') { var pc = App.QC.prevByCode(); list = list.filter(function (i) { return pc[W.crit[i.criterion_id].code]; }); }
     return list;
   }
+
+  function hasNext() { var l = visibleItems(), i = l.map(function (x) { return x.id; }).indexOf(W.sel); return i >= 0 && i < l.length - 1; }
 
   function move(dir) {
     var list = visibleItems();
@@ -273,6 +276,7 @@
     wireGoto(el);
   }
 
+  function aiOn() { return !!(App.state.md && App.state.md.ai && App.state.md.ai.connected); }
   function wireGoto(el) { App.$$('[data-goto]', el).forEach(function (b) { b.onclick = function () { setStep(b.getAttribute('data-goto')); window.scrollTo(0, App.$('.ws-steps').offsetTop - 8); }; }); }
 
   // ---------- evidence pane ----------
@@ -299,7 +303,8 @@
     h += '<ul class="ev-list" id="ev-list">' + (evs.length ? evs.map(evRow).join('') : '<li class="ev-empty">' + App.empty('ยังไม่มีหลักฐานในข้อนี้', canEd ? 'ถ่ายภาพ บันทึกเสียง แนบเอกสาร หรือพิมพ์บันทึกหน้างาน' : '') + '</li>') + '</ul>';
     if (canEd) h += '<button class="btn btn-ghost" id="ev-link">' + App.icon('link') + 'ใช้หลักฐานที่มีอยู่ในรอบนี้</button>';
     h += '<label class="field notes"><span>บันทึกผู้ตรวจ (บันทึกอัตโนมัติ)</span><textarea id="f-notes" rows="4" ' + (canEd ? '' : 'readonly') + ' placeholder="สิ่งที่เห็น คำตอบสัมภาษณ์ หมายเหตุ">' + esc(v.auditor_notes || '') + '</textarea></label>';
-    h += '<button class="btn btn-primary btn-block only-mobile" data-goto="ai">ไปที่ผล AI' + App.icon('chevr') + '</button>';
+    h += aiOn() ? '<button class="btn btn-primary btn-block only-mobile" data-goto="ai">ไปที่ผล AI' + App.icon('chevr') + '</button>'
+      : '<button class="btn btn-primary btn-block only-mobile" data-goto="score">ให้คะแนน' + App.icon('chevr') + '</button>';
     el.innerHTML = h;
     wireGoto(el);
     var notes = App.$('#f-notes');
@@ -670,7 +675,7 @@
       '<label class="field span-2"><span>เหตุผล (จำเป็น — บันทึกค่าเดิม ค่าใหม่ และผู้แก้)</span><textarea id="f-ovr" rows="2"' + dis + '>' + esc(v.override_reason || '') + '</textarea></label></div></details>';
     if (it.exemption_status) h += '<p class="notice ' + (it.exemption_status === 'APPROVED' ? 'notice-info' : it.exemption_status === 'REJECTED' ? 'notice-bad' : 'notice-warn') + '">ขอยกเว้น: ' + esc({ REQUESTED: 'รออนุมัติ', APPROVED: 'อนุมัติแล้ว', REJECTED: 'ไม่อนุมัติ' }[it.exemption_status]) + ' — ' + esc(it.exemption_reason) +
       (it.exemption_status === 'REQUESTED' && W.data.permissions.approve_exemption ? ' <button class="btn btn-sm btn-primary" data-ex="1">อนุมัติ</button> <button class="btn btn-sm btn-ghost" data-ex="0">ไม่อนุมัติ</button>' : '') + '</p>';
-    if (canEd) h += '<div class="score-actions"><button class="btn btn-primary" id="mark-rev">' + App.icon('check') + 'ยืนยันผลข้อนี้</button>' + (it.reviewed_at ? '<span class="hint">ยืนยันล่าสุด ' + App.fmtDate(it.reviewed_at, true) + '</span>' : '') +
+    if (canEd) h += '<div class="score-actions"><button class="btn btn-primary" id="mark-rev">' + App.icon('check') + (hasNext() ? 'ยืนยันและไปข้อถัดไป' : 'ยืนยันผลข้อนี้') + '</button>' + (it.reviewed_at ? '<span class="hint">ยืนยันล่าสุด ' + App.fmtDate(it.reviewed_at, true) + '</span>' : '') +
       (!it.exemption_status || it.exemption_status === 'REJECTED' ? '<button class="link-btn" id="ask-ex">ขอยกเว้นข้อนี้</button>' : '') + '</div>';
     el.innerHTML = h;
     wireScore(it, el);
@@ -727,7 +732,11 @@
       if (!v.result) { App.toast('เลือกผลการตรวจก่อนยืนยัน', 'error'); return; }
       if (v.override_score != null && !(v.override_reason || '').trim()) { App.toast('แก้คะแนนต้องระบุเหตุผล', 'error'); ovr.focus(); return; }
       setDraft(it.id, { mark_reviewed: true });
-      saveNow(it.id).then(function (ok) { if (ok) { App.toast('ยืนยันผลข้อ ' + c.code + ' แล้ว', 'ok'); } });
+      saveNow(it.id).then(function (ok) {
+        if (!ok) return;
+        App.toast('ยืนยันผลข้อ ' + c.code + ' แล้ว', 'ok');
+        if (hasNext()) move(1);
+      });
     };
     var ex = App.$('#ask-ex', el);
     if (ex) ex.onclick = function () {
