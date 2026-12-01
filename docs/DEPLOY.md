@@ -4,7 +4,7 @@
 
 - บัญชี Google ที่จะเป็น**เจ้าของระบบ** แนะนำให้ใช้บัญชีกลางของหน่วยงาน ไม่ใช่บัญชีส่วนตัว เพราะฐานข้อมูลและหลักฐานจะอยู่ใน Drive ของบัญชีนี้
 - Node.js 18 ขึ้นไป (ใช้ build และ push)
-- API Key ของ Gemini ([aistudio.google.com](https://aistudio.google.com)) ไม่ใส่ก็ได้ ระบบส่วนอื่นยังใช้งานได้ และจะแสดงสถานะ "ยังไม่ได้เชื่อมต่อ AI"
+- API Key ของ Gemini ([aistudio.google.com](https://aistudio.google.com)), Anthropic Claude ([console.anthropic.com](https://console.anthropic.com)) หรือ OpenAI อย่างใดอย่างหนึ่ง ไม่ใส่ก็ได้ ระบบส่วนอื่นยังใช้งานได้ และจะแสดงสถานะ "ยังไม่ได้เชื่อมต่อ AI"
 
 ## 1. สร้างโปรเจกต์ Apps Script
 

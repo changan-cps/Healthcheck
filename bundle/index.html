@@ -3577,14 +3577,19 @@ body.snap-open{overflow:hidden}
     App.api('apiGetSettings').then(function (s) {
       var c = s.ai;
       body('<section class="panel"><h2 class="panel-title">การเชื่อมต่อ AI</h2><p>สถานะ: ' + (c.connected ? '<span class="chip chip-ok">เชื่อมต่อแล้ว</span>' : '<span class="chip chip-warn">ยังไม่ได้เชื่อมต่อ AI</span>') + ' • ' + esc(c.provider) + ' / ' + esc(c.model) + '</p>' +
-        '<form id="ai-f" class="form-grid"><label class="field"><span>ผู้ให้บริการ</span><select name="provider"><option value="gemini"' + (c.provider === 'gemini' ? ' selected' : '') + '>Google Gemini (มีแพ็กเกจฟรี, รองรับภาพ เสียง PDF)</option><option value="openai"' + (c.provider === 'openai' ? ' selected' : '') + '>OpenAI (ภาพ/PDF — เสียงต้องถอดก่อน)</option></select></label>' +
-        '<label class="field"><span>โมเดล</span><input name="model" value="' + esc(c.model) + '"></label>' +
-        '<label class="field"><span>แพ็กเกจ Gemini</span><select name="tier"><option value="free"' + (c.free_tier_notice ? ' selected' : '') + '>ฟรี</option><option value="paid"' + (!c.free_tier_notice ? ' selected' : '') + '>เสียเงิน</option></select></label>' +
+        '<form id="ai-f" class="form-grid"><label class="field"><span>ผู้ให้บริการ</span><select name="provider"><option value="gemini"' + (c.provider === 'gemini' ? ' selected' : '') + '>Google Gemini (มีแพ็กเกจฟรี, รองรับภาพ เสียง PDF)</option><option value="openai"' + (c.provider === 'openai' ? ' selected' : '') + '>OpenAI (ภาพ/PDF — เสียงต้องถอดก่อน)</option><option value="claude"' + (c.provider === 'claude' ? ' selected' : '') + '>Anthropic Claude (ภาพ/PDF — เสียงต้องถอดก่อน)</option></select></label>' +
+        '<label class="field"><span>โมเดล</span><input name="model" value="' + esc(c.model) + '"><small id="ai-model-hint"></small></label>' +
+        '<label class="field" id="ai-tier-f"><span>แพ็กเกจ Gemini</span><select name="tier"><option value="free"' + (c.free_tier_notice ? ' selected' : '') + '>ฟรี</option><option value="paid"' + (!c.free_tier_notice ? ' selected' : '') + '>เสียเงิน</option></select></label>' +
         '<label class="field"><span>API Key (ใส่เพื่อเปลี่ยน — ระบบไม่แสดงคีย์เดิม)</span><input name="api_key" type="password" autocomplete="off" placeholder="' + (c.connected ? '•••••••• (บันทึกไว้แล้ว)' : 'วาง API Key') + '"></label>' +
         '<div class="span-2 btn-row"><button class="btn btn-primary">บันทึก</button><button type="button" class="btn btn-ghost" id="ai-test"' + (c.connected ? '' : ' disabled') + '>ทดสอบการเชื่อมต่อ</button>' + (c.connected ? '<button type="button" class="btn btn-ghost t-bad" id="ai-clear">ลบ API Key</button>' : '') + '</div></form><div id="ai-res" role="status"></div>' +
         '<div class="notice notice-info"><strong>เรื่องข้อมูลกับ Gemini แบบฟรี</strong><p>ข้อมูลที่ส่งผ่านแพ็กเกจฟรีอาจถูก Google นำไปใช้ปรับปรุงบริการ ควรตรวจกับ IT/ฝ่ายข้อมูลก่อนใช้กับภาพหน้างานจริง เปลี่ยนเป็นแพ็กเกจเสียเงินได้โดยไม่ต้องแก้โค้ด</p>' +
         '<p>API Key ถูกเก็บใน Script Properties ฝั่งเซิร์ฟเวอร์ ไม่อยู่ในหน้าเว็บ ฐานข้อมูล GitHub หรือ log</p></div></section>');
       var f = App.$('#ai-f');
+      var DEF = { gemini: 'gemini-2.5-flash', openai: 'gpt-4o-mini', claude: 'claude-opus-5-5' };
+      var HINT = { claude: 'แนะนำ claude-opus-5-5 (แม่นที่สุด) • ประหยัดกว่า: claude-sonnet-5-5 หรือ claude-haiku-5-5', gemini: '', openai: '' };
+      var hint = function () { App.$('#ai-model-hint').textContent = HINT[f.provider.value] || ''; App.$('#ai-tier-f').hidden = f.provider.value !== 'gemini'; };
+      f.provider.onchange = function () { f.model.value = DEF[f.provider.value] || ''; hint(); };
+      hint();
       f.onsubmit = function (ev) { ev.preventDefault(); App.api('apiSetAiConfig', { provider: f.provider.value, model: f.model.value.trim(), tier: f.tier.value, api_key: f.api_key.value.trim() }).then(function (cfg) { App.state.md.ai = cfg; App.renderAiChip(); App.toast('บันทึกการตั้งค่า AI แล้ว', 'ok'); ai(); }, App.fail); };
       var t = App.$('#ai-test');
       t.onclick = function () { t.disabled = true; App.$('#ai-res').innerHTML = App.loading('กำลังเรียก AI…'); App.api('apiTestAi').then(function (r) { App.$('#ai-res').innerHTML = '<p class="notice notice-info">' + App.icon('check') + 'เชื่อมต่อสำเร็จ: ' + esc(r.provider + ' / ' + r.model) + ' ตอบกลับใน ' + r.ms + ' ms</p>'; }, function (e) { App.$('#ai-res').innerHTML = '<p class="notice notice-bad">' + esc(App.errorText(e)) + '</p>'; }).then(function () { t.disabled = false; }); };

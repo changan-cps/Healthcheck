@@ -1584,8 +1584,59 @@ var AiProviders = {
       var j = JSON.parse(txt);
       return { text: j.choices[0].message.content, tokens_in: (j.usage || {}).prompt_tokens, tokens_out: (j.usage || {}).completion_tokens };
     }
+  },
+  claude: {
+    // Anthropic Messages API over raw HTTP (Apps Script cannot load the npm SDK).
+    supportsAudio: false, supportsPdf: true,
+    generateJson: function (cfg, key, system, parts, schema) {
+      var content = parts.map(function (p) {
+        if (p.text != null) return { type: 'text', text: p.text };
+        if (/^image\/(jpeg|png|gif|webp)$/.test(p.mime)) return { type: 'image', source: { type: 'base64', media_type: p.mime, data: p.data } };
+        if (p.mime === 'application/pdf') return { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: p.data } };
+        return { type: 'text', text: '[ไฟล์ชนิด ' + p.mime + ' ไม่รองรับโดยผู้ให้บริการนี้]' };
+      });
+      var body = { model: cfg.model, max_tokens: 16000, system: system, messages: [{ role: 'user', content: content }],
+        output_config: { format: { type: 'json_schema', schema: toJsonSchema_(schema) } } };
+      var current = /^claude-(opus-5|sonnet-5|haiku-5|fable-5|mythos-5|opus-4-[6-8]|sonnet-4-6)/.test(cfg.model);
+      if (current) body.output_config.effort = 'medium';
+      var headers = { 'x-api-key': key, 'anthropic-version': '2026-10-21' };
+      // On a safety refusal, let the API retry on a fallback model in the same call (models that support it)
+      if (/^claude-(opus-5-5|opus-5|fable-5-[12]|sonnet-5-5)$/.test(cfg.model)) { headers['anthropic-beta'] = 'server-side-fallback-2026-07-01'; body.fallbacks = 'default'; }
+      var res = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+        headers: headers, payload: JSON.stringify(body) });
+      var code = res.getResponseCode(), txt = res.getContentText();
+      if (code === 401) throw appError_('AI_AUTH', 'API Key ของ Claude ไม่ถูกต้อง — Admin ตรวจสอบในหน้าตั้งค่า');
+      if (code === 429) throw appError_('AI_QUOTA', 'โควตา AI (Claude) เต็มชั่วคราว — ลองใหม่ภายหลัง');
+      if (code === 529) throw appError_('AI_HTTP', 'Claude มีผู้ใช้มากชั่วคราว — ลองใหม่อีกครั้ง');
+      if (code >= 300) throw appError_('AI_HTTP', 'AI ตอบกลับผิดพลาด (HTTP ' + code + '): ' + safeExcerpt_(txt, 300));
+      var j = JSON.parse(txt);
+      if (j.stop_reason === 'refusal') throw appError_('AI_REFUSED', 'Claude ปฏิเสธการวิเคราะห์คำขอนี้' + (j.stop_details && j.stop_details.explanation ? ': ' + safeExcerpt_(j.stop_details.explanation, 200) : '') + ' — ให้ผู้ตรวจประเมินเอง');
+      if (j.stop_reason === 'max_tokens') throw appError_('AI_EMPTY', 'ผล AI ยาวเกินกำหนดและถูกตัด — ลองใหม่หรือแนบหลักฐานน้อยลง');
+      var out = (j.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('');
+      if (!out) throw appError_('AI_EMPTY', 'AI ไม่ส่งผลลัพธ์ (stop_reason: ' + j.stop_reason + ')');
+      var usage = j.usage || {};
+      return { text: out, tokens_in: usage.input_tokens || null, tokens_out: usage.output_tokens || null };
+    }
   }
 };
+
+/** Gemini-style schema (type: 'OBJECT', nullable) → JSON Schema for Claude structured outputs. */
+function toJsonSchema_(s) {
+  if (!s || typeof s !== 'object') return s;
+  var out = {}, t = s.type ? String(s.type).toLowerCase() : null;
+  if (t) out.type = t;
+  if (s.description) out.description = s.description;
+  if (s.enum) out.enum = s.enum.slice();
+  if (t === 'object') {
+    out.properties = {};
+    Object.keys(s.properties || {}).forEach(function (k) { out.properties[k] = toJsonSchema_(s.properties[k]); });
+    if (s.required) out.required = s.required.slice();
+    out.additionalProperties = false;
+  }
+  if (t === 'array' && s.items) out.items = toJsonSchema_(s.items);
+  if (s.nullable) { var base = out; out = { anyOf: [base, { type: 'null' }] }; }
+  return out;
+}
 
 function safeExcerpt_(s, n) { return String(s || '').replace(/AIza[0-9A-Za-z_\-]{20,}|sk-[0-9A-Za-z_\-]{20,}/g, '[redacted]').slice(0, n || 500); }
 
@@ -2590,7 +2641,10 @@ function apiSetAiConfig(token, cfg) {
   return guard_(token, function (u) {
     Permissions.assert(u, 'settings.manage');
     if (cfg.provider && !AiProviders[cfg.provider]) throw appError_('VALIDATION', 'ไม่รองรับผู้ให้บริการนี้');
+    var prev = aiConfig_();
     if (cfg.provider) setProp_('AI_PROVIDER', cfg.provider);
+    // switching provider without picking a new model → use the new provider's default model
+    if (cfg.provider && cfg.provider !== prev.provider && (!cfg.model || cfg.model === prev.model)) { props_().deleteProperty('AI_MODEL'); cfg.model = ''; }
     if (cfg.model) {
       if (!/^[A-Za-z0-9._\-]{3,60}$/.test(cfg.model)) throw appError_('VALIDATION', 'ชื่อโมเดลไม่ถูกต้อง');
       setProp_('AI_MODEL', cfg.model);
@@ -2674,13 +2728,15 @@ function props_() { return PropertiesService.getScriptProperties(); }
 function getProp_(k, dflt) { var v = props_().getProperty(k); return v == null || v === '' ? (dflt === undefined ? null : dflt) : v; }
 function setProp_(k, v) { props_().setProperty(k, String(v)); }
 
+var AI_DEFAULT_MODELS = { gemini: 'gemini-2.5-flash', openai: 'gpt-4o-mini', claude: 'claude-opus-5-5' };
+
 /** AI configuration visible to the UI (never returns the key itself). */
 function aiConfig_() {
   var provider = getProp_('AI_PROVIDER', 'gemini');
-  var keyName = provider === 'openai' ? 'OPENAI_API_KEY' : 'GEMINI_API_KEY';
+  var keyName = { openai: 'OPENAI_API_KEY', claude: 'ANTHROPIC_API_KEY' }[provider] || 'GEMINI_API_KEY';
   return {
     provider: provider,
-    model: getProp_('AI_MODEL', provider === 'openai' ? 'gpt-4o-mini' : 'gemini-2.5-flash'),
+    model: getProp_('AI_MODEL', AI_DEFAULT_MODELS[provider] || AI_DEFAULT_MODELS.gemini),
     connected: !!getProp_(keyName),
     key_property: keyName,
     free_tier_notice: provider === 'gemini' && getProp_('GEMINI_TIER', 'free') === 'free'

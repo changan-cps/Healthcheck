@@ -35,7 +35,10 @@ function apiSetAiConfig(token, cfg) {
   return guard_(token, function (u) {
     Permissions.assert(u, 'settings.manage');
     if (cfg.provider && !AiProviders[cfg.provider]) throw appError_('VALIDATION', 'ไม่รองรับผู้ให้บริการนี้');
+    var prev = aiConfig_();
     if (cfg.provider) setProp_('AI_PROVIDER', cfg.provider);
+    // switching provider without picking a new model → use the new provider's default model
+    if (cfg.provider && cfg.provider !== prev.provider && (!cfg.model || cfg.model === prev.model)) { props_().deleteProperty('AI_MODEL'); cfg.model = ''; }
     if (cfg.model) {
       if (!/^[A-Za-z0-9._\-]{3,60}$/.test(cfg.model)) throw appError_('VALIDATION', 'ชื่อโมเดลไม่ถูกต้อง');
       setProp_('AI_MODEL', cfg.model);
