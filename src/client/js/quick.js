@@ -155,6 +155,70 @@
     }, App.fail);
   }
 
+
+  // ---------- photo mode: take a photo, AI sorts it into an item and drafts the issue ----------
+  // The AI only links evidence and drafts issues; scores are still confirmed by the auditor item by item.
+  var aiChain = Promise.resolve();
+  App.QC.snap = function () {
+    var d = W().data;
+    App.store.set('cps_snap_mode', true);
+    var old = App.$('#snap'); if (old) old.remove();
+    var aiOk = function () { return App.state.md.ai.connected && App.state.online; };
+    var box = document.createElement('section');
+    box.id = 'snap'; box.className = 'snap'; box.setAttribute('aria-label', 'โหมดถ่ายรูป');
+    box.innerHTML =
+      '<header class="snap-h"><button class="btn btn-ghost" id="snap-exit">' + App.icon('chevl') + '<span>ตรวจรายข้อ</span></button>' +
+      '<div class="snap-t"><strong>' + esc(d.audit.audit_no) + '</strong><small>' + esc([d.team && d.team.name, d.group && d.group.name].filter(Boolean).join(' / ')) + '</small></div></header>' +
+      '<div class="snap-body">' +
+      (aiOk() ? '<p class="snap-hint">ถ่ายรูปจุดที่ตรวจ AI จะจัดเข้าข้อและบอกว่าเป็นปัญหาหรือไม่ให้เอง</p>'
+        : '<p class="notice notice-warn">' + (App.state.md.ai.connected ? 'ออฟไลน์อยู่' : 'ยังไม่ได้เชื่อมต่อ AI') + ' — ถ่ายรูปได้ตามปกติ รูปจะเก็บไว้ใน "รอจัดเข้าข้อ" ให้เลือกข้อเองภายหลัง</p>') +
+      '<label class="snap-shot">' + App.icon('camera') + '<span>ถ่ายรูป</span><input type="file" id="snap-file" accept="image/*" capture="environment" hidden></label>' +
+      '<label class="field"><span>บอกเพิ่ม (ไม่บังคับ — พิมพ์หรือกดไมค์บนคีย์บอร์ด)</span><input id="snap-note" placeholder="เช่น ป้ายหลุด ตรงสถานี 3"></label>' +
+      '<ul class="snap-feed" id="snap-feed" aria-live="polite"></ul></div>' +
+      '<footer class="snap-f"><button class="btn btn-primary btn-block" id="snap-done">' + App.icon('check') + 'ดูผลและยืนยันคะแนน</button></footer>';
+    (App.$('#ws') || document.body).appendChild(box);
+    document.body.classList.add('snap-open');
+    var feed = box.querySelector('#snap-feed');
+    var close = function () { box.remove(); document.body.classList.remove('snap-open'); App.WSrefresh(); };
+    box.querySelector('#snap-exit').onclick = function () { App.store.set('cps_snap_mode', false); close(); };
+    box.querySelector('#snap-done').onclick = close;
+    box.querySelector('#snap-file').onchange = function (e) {
+      var file = e.target.files[0]; e.target.value = ''; if (!file) return;
+      var noteEl = box.querySelector('#snap-note'), note = noteEl.value.trim(); noteEl.value = '';
+      shot(file, note, feed);
+    };
+  };
+
+  function shot(file, note, feed) {
+    var li = document.createElement('li');
+    li.className = 'snap-item';
+    li.innerHTML = '<img alt="ภาพที่ถ่าย"><div class="snap-st"><span class="spinner"></span><span>กำลังอัปโหลด…</span></div>';
+    li.querySelector('img').src = URL.createObjectURL(file);
+    feed.insertBefore(li, feed.firstChild);
+    var st = function (html, cls) { li.querySelector('.snap-st').innerHTML = html; li.className = 'snap-item' + (cls ? ' ' + cls : ''); };
+    App.WSupload({ kind: 'OVERVIEW_PHOTO', blob: file, file_name: file.name, mime_type: file.type, note_text: note, quick: true, item_ids: [], silent: true }).then(function (r) {
+      if (r.queued) { st(App.icon('clock') + '<span>ยังไม่ได้ส่ง — เก็บไว้ในเครื่องนี้ จะส่งเองเมื่อออนไลน์ แล้วค่อยจัดเข้าข้อ</span>', 'snap-wait'); return; }
+      if (r.error) { st(App.icon('alert') + '<span>อัปโหลดไม่สำเร็จ: ' + esc(r.error) + '</span>', 'snap-bad'); return; }
+      var ev = r.evidence;
+      if (!(App.state.md.ai.connected && App.state.online)) { st(App.icon('clock') + '<span>บันทึกแล้ว ' + esc(ev.short_id) + ' — รอจัดเข้าข้อ (ยังไม่ได้เชื่อม AI)</span>', 'snap-wait'); return; }
+      st('<span class="spinner"></span><span>AI กำลังวิเคราะห์…</span>');
+      // one AI call at a time so quick bursts of photos don't trip the rate limit
+      aiChain = aiChain.then(function () {
+        return App.api('apiSuggestEvidenceItems', W().data.audit.id, [ev.id]).then(function (res) {
+          var s = res.suggestions.filter(function (x) { return x.evidence_id === ev.id; })[0];
+          if (!s || !s.item_ids.length) { st(App.icon('alert') + '<span>AI ไม่แน่ใจว่าเป็นข้อไหน — อยู่ใน "รอจัดเข้าข้อ" ให้เลือกเอง' + (s && s.reason ? '<br><small>' + esc(s.reason) + '</small>' : '') + '</span>', 'snap-wait'); return; }
+          return assign(ev.id, s.item_ids, s, true).then(function () {
+            var codes = esc(s.criterion_codes.join(', '));
+            if (s.looks_like_issue || ev.flag_issue) st(App.icon('flag') + '<span><strong>พบปัญหา</strong> • ข้อ ' + codes + '<br>' + esc(s.issue_summary || s.reason || '') + '<br><small>สร้างร่างปัญหาแล้ว — ยืนยันในหน้าดูผล</small></span>', 'snap-issue');
+            else st(App.icon('check') + '<span><strong>ไม่พบปัญหา</strong> • ข้อ ' + codes + (s.reason ? '<br><small>' + esc(s.reason) + '</small>' : '') + '</span>', 'snap-ok');
+          });
+        }, function (e) {
+          st(App.icon('alert') + '<span>AI วิเคราะห์ไม่สำเร็จ: ' + esc(App.errorText(e)) + ' — รูปอยู่ใน "รอจัดเข้าข้อ"</span>', 'snap-bad');
+        });
+      });
+    });
+  }
+
   // ---------- next team ----------
   App.QC.nextTeamHref = function (a) {
     if (a.audit_type !== 'TEAM' || !a.group_id) return null;
